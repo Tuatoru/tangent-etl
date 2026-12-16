@@ -1,0 +1,40 @@
+{
+  "base_url": "https://navcen.uscg.gov/sites/default/files/msi/",
+  "sources": {
+    "change_1.geojson": "ATON_CHANGES",
+    "tmpChange_1.geojson": "ATON_CHANGES",
+    "discFedAid_1.geojson": "ATON_CHANGES",
+    "discFedAid_2.geojson": "ATON_CHANGES",
+    "discFedAid_3.geojson": "ATON_CHANGES",
+    "discPriAid_1.geojson": "ATON_CHANGES",
+    "discPriAid_2.geojson": "ATON_CHANGES",
+    "discPriAid_3.geojson": "ATON_CHANGES",
+
+    "bridge_1.geojson": "BRIDGES",
+    "bridgePoly_1.geojson": "BRIDGES",
+
+    "hazNav_1.geojson": "HAZARDS",
+    "hazNavLine_1.geojson": "HAZARDS",
+    "hazNavPoly_1.geojson": "HAZARDS",
+    "marCon_1.geojson": "HAZARDS",
+    "marConLine_1.geojson": "HAZARDS",
+    "marConPoly_1.geojson": "HAZARDS",
+
+    "navalAct_1.geojson": "OPERATIONS",
+    "navalActLine_1.geojson": "OPERATIONS",
+    "navalActPoly_1.geojson": "OPERATIONS",
+    "safeZone_1.geojson": "OPERATIONS",
+    "safeZoneLine_1.geojson": "OPERATIONS",
+    "safeZonePoly_1.geojson": "OPERATIONS",
+    "autoVesselPoint_1.geojson": "OPERATIONS",
+    "autoVesselLine_1.geojson": "OPERATIONS",
+    "autoVesselPoly_1.geojson": "OPERATIONS",
+    "spaceOps_1.geojson": "OPERATIONS",
+    "spaceOpsPoly_1.geojson": "OPERATIONS",
+    "tessAdvPoly_1.geojson": "OPERATIONS",
+
+    "marEvent_1.geojson": "MARINE_EVENTS",
+    "marEventLine_1.geojson": "MARINE_EVENTS",
+    "marEventPoly_1.geojson": "MARINE_EVENTS"
+  }
+}
