@@ -9,3 +9,4 @@ venv/
 data/
 *.parquet
 *.geojson
+sourcecode.md
