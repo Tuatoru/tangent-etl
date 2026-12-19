@@ -1,14 +1,24 @@
+import io
 import json
 import os
+import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
+from unittest.mock import patch
 
 import geopandas as gpd
 import pyarrow as pa
 import pyarrow.parquet as pq
 from shapely.geometry import Point, Polygon
 
+from converters.coastpilot.cli import (
+    download_coastpilot_zip,
+    install_volumes,
+    main as cli_main,
+    normalize_volume,
+)
 from converters.coastpilot.parser import parse_coastpilot_xml_bytes
 from converters.coastpilot.script import convert
 
@@ -44,6 +54,15 @@ SAMPLE_CHAPTER_XML = b"""<?xml version="1.0" encoding="utf-8"?>
   </Chapter>
 </Book>
 """
+
+
+def _build_coastpilot_zip_bytes(vol: int = 2) -> bytes:
+    xml_payload = SAMPLE_CHAPTER_XML.replace(b'Number="2"', f'Number="{vol}"'.encode("ascii"))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(f"CPB{vol}_WEB/CPB{vol}_C07.xml", xml_payload)
+        zf.writestr(f"CPB{vol}_WEB/CPB{vol}_FM.xml", f"<Book Number='{vol}'><Chapter/></Book>".encode("ascii"))
+    return buf.getvalue()
 
 
 class CoastPilotTests(unittest.TestCase):
@@ -148,6 +167,183 @@ class CoastPilotTests(unittest.TestCase):
             self.assertEqual(len(loaded), 3)
             self.assertEqual(loaded.crs.to_epsg(), 4326)
             self.assertEqual(list(loaded.iloc[2]["place_names"]), ["Great Salt Pond", "Old Harbor"])
+
+    def test_package_init_exports(self):
+        import converters.coastpilot as coastpilot_pkg
+
+        for name in (
+            "VALID_VOLUMES",
+            "build_geodataframe",
+            "convert",
+            "download_coastpilot_zip",
+            "install_volumes",
+            "normalize_volume",
+            "parse_coastpilot_xml",
+            "parse_coastpilot_xml_bytes",
+            "write_geoparquet",
+        ):
+            self.assertTrue(hasattr(coastpilot_pkg, name), f"Missing export: {name}")
+
+    def test_normalize_volume_valid_and_invalid(self):
+        self.assertEqual(normalize_volume(2), 2)
+        self.assertEqual(normalize_volume("2"), 2)
+        self.assertEqual(normalize_volume("cpb2"), 2)
+        self.assertEqual(normalize_volume("CPB02"), 2)
+        self.assertEqual(normalize_volume("cp2"), 2)
+        self.assertEqual(normalize_volume("vol=2"), 2)
+        self.assertEqual(normalize_volume("VOL2"), 2)
+        self.assertEqual(normalize_volume("10"), 10)
+
+        for bad in (0, 11, -1, "0", "11", "abc", "../evil", "", "   ", True):
+            with self.assertRaises(ValueError):
+                normalize_volume(bad)
+
+    def test_download_coastpilot_zip_atomic_and_cleanup_on_error(self):
+        zip_bytes = _build_coastpilot_zip_bytes(2)
+        seen_urls: list[str] = []
+        seen_headers: dict[str, str] = {}
+
+        def fake_urlopen(req, timeout=60.0):
+            seen_urls.append(req.full_url)
+            seen_headers.update({k.lower(): v for k, v in req.header_items()})
+            return io.BytesIO(zip_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch(
+                "converters.coastpilot.cli.urllib.request.urlopen",
+                side_effect=fake_urlopen,
+            ):
+                saved_path = download_coastpilot_zip(
+                    2,
+                    input_dir=tmp,
+                    base_url="https://noaa.gov/",
+                    status_callback=lambda _: None,
+                )
+
+            self.assertEqual(seen_urls, ["https://noaa.gov/cp2/CPB2_WEB.zip"])
+            self.assertEqual(seen_headers.get("user-agent"), "tangent-etl/1.0")
+            self.assertEqual(saved_path, os.path.join(tmp, "CPB2_WEB.zip"))
+            self.assertTrue(os.path.isfile(saved_path))
+            self.assertEqual(os.listdir(tmp), ["CPB2_WEB.zip"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch(
+                "converters.coastpilot.cli.urllib.request.urlopen",
+                side_effect=urllib.error.URLError("offline"),
+            ):
+                with self.assertRaises(urllib.error.URLError):
+                    download_coastpilot_zip(
+                        2, input_dir=tmp, status_callback=lambda _: None
+                    )
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_cli_main_download_and_convert_to_geoparquet_1_0_0(self):
+        zip_bytes = _build_coastpilot_zip_bytes(2)
+
+        def fake_urlopen(req, timeout=60.0):
+            self.assertEqual(req.full_url, "https://noaa.gov/cp2/CPB2_WEB.zip")
+            return io.BytesIO(zip_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            in_dir = os.path.join(tmp, "in")
+            out_root = os.path.join(tmp, "out")
+            argv = [
+                "cli.py",
+                "--volumes",
+                "2",
+                "--download",
+                "--input-dir",
+                in_dir,
+                "--output-root",
+                out_root,
+            ]
+            stdout_buf = io.StringIO()
+            with (
+                patch.object(sys, "argv", argv),
+                patch(
+                    "converters.coastpilot.cli.urllib.request.urlopen",
+                    side_effect=fake_urlopen,
+                ),
+                patch("sys.stdout", stdout_buf),
+            ):
+                cli_main()
+
+            self.assertTrue(os.path.isfile(os.path.join(in_dir, "CPB2_WEB.zip")))
+            parquet_path = os.path.join(out_root, "coastpilot", "vol=2", "data.parquet")
+            self.assertTrue(os.path.isfile(parquet_path))
+
+            meta = pq.read_metadata(parquet_path)
+            self.assertIn(b"geo", meta.metadata)
+            geo_meta = json.loads(meta.metadata[b"geo"].decode("utf-8"))
+            self.assertEqual(geo_meta["version"], "1.0.0")
+
+            loaded = gpd.read_parquet(parquet_path)
+            self.assertEqual(len(loaded), 3)
+            self.assertEqual(loaded.crs.to_epsg(), 4326)
+
+    def test_cli_batch_failure_isolation_and_offline_local_lookup(self):
+        zip_bytes = _build_coastpilot_zip_bytes(2)
+
+        def fake_urlopen(req, timeout=60.0):
+            if "CPB9_WEB.zip" in req.full_url:
+                raise urllib.error.HTTPError(
+                    req.full_url, 404, "Not Found", hdrs=None, fp=None
+                )
+            return io.BytesIO(zip_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            in_dir = os.path.join(tmp, "in")
+            out_root = os.path.join(tmp, "out")
+            argv = [
+                "cli.py",
+                "--volumes",
+                "2",
+                "9",
+                "--download",
+                "--input-dir",
+                in_dir,
+                "--output-root",
+                out_root,
+            ]
+            stderr_buf = io.StringIO()
+            stdout_buf = io.StringIO()
+            with (
+                patch.object(sys, "argv", argv),
+                patch(
+                    "converters.coastpilot.cli.urllib.request.urlopen",
+                    side_effect=fake_urlopen,
+                ),
+                patch("sys.stderr", stderr_buf),
+                patch("sys.stdout", stdout_buf),
+            ):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    cli_main()
+
+            self.assertEqual(exit_ctx.exception.code, 1)
+            self.assertIn("volume 9", stderr_buf.getvalue())
+
+            parquet_path = os.path.join(out_root, "coastpilot", "vol=2", "data.parquet")
+            self.assertTrue(os.path.isfile(parquet_path))
+
+            # Offline install_volumes raises RuntimeError when local zip is missing
+            with self.assertRaises(RuntimeError):
+                install_volumes(
+                    [5],
+                    input_dir=in_dir,
+                    output_root=out_root,
+                    download=False,
+                    status_callback=lambda _: None,
+                )
+
+            # Offline install_volumes succeeds when CPB2_WEB.zip is already cached
+            counts = install_volumes(
+                ["CPB2"],
+                input_dir=in_dir,
+                output_root=out_root,
+                download=False,
+                status_callback=lambda _: None,
+            )
+            self.assertEqual(counts, {2: 3})
 
 
 if __name__ == "__main__":
