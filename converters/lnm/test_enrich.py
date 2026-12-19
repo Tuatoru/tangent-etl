@@ -112,11 +112,11 @@ class LnmEnrichTests(unittest.TestCase):
 
     def test_config_maps_actionable_sources_and_excludes_buoys(self):
         cfg = load_sources_config()
-        self.assertEqual(resolve_target_layer("discFed_1.geojson", cfg), "ATON_CHANGES")
-        self.assertEqual(resolve_target_layer("discfed_2.geojson", cfg), "ATON_CHANGES")
-        self.assertEqual(resolve_target_layer("tempChange_1.geojson", cfg), "ATON_CHANGES")
+        self.assertEqual(resolve_target_layer("discFedAid_1.geojson", cfg), "ATON_CHANGES")
+        self.assertEqual(resolve_target_layer("discfedaid_2.geojson", cfg), "ATON_CHANGES")
+        self.assertEqual(resolve_target_layer("tmpChange_1.geojson", cfg), "ATON_CHANGES")
         self.assertEqual(resolve_target_layer("hazNav_1.geojson", cfg), "HAZARDS")
-        self.assertEqual(resolve_target_layer("safetyZone_1.geojson", cfg), "OPERATIONS")
+        self.assertEqual(resolve_target_layer("safeZone_1.geojson", cfg), "OPERATIONS")
         self.assertEqual(resolve_target_layer("bridgePoly_1.geojson", cfg), "BRIDGES")
         self.assertEqual(resolve_target_layer("marEvent_1.geojson", cfg), "MARINE_EVENTS")
         self.assertNotIn("Buoys 1.geojson", cfg["sources"])
@@ -292,7 +292,7 @@ class LnmEnrichTests(unittest.TestCase):
                 },
                 crs="EPSG:4326",
             )
-            sample.to_file(os.path.join(in_dir, "discfed_1.geojson"), driver="GeoJSON")
+            sample.to_file(os.path.join(in_dir, "discfedaid_1.geojson"), driver="GeoJSON")
 
             counts = run_batch(input_dir=in_dir, output_root=out_dir)
             self.assertEqual(counts, {"ATON_CHANGES": 1})
@@ -307,16 +307,16 @@ class LnmEnrichTests(unittest.TestCase):
                 dl_dir = os.path.join(tmp, "dl")
                 download_sources(
                     {
-                        "discFed_1.geojson": "ATON_CHANGES",
-                        "discFed_2.geojson": "ATON_CHANGES",
-                        "discFed_3.geojson": "ATON_CHANGES",
+                        "discFedAid_1.geojson": "ATON_CHANGES",
+                        "discFedAid_2.geojson": "ATON_CHANGES",
+                        "discFedAid_3.geojson": "ATON_CHANGES",
                     },
-                    "https://example.invalid/msi",
+                    "https://example.invalid",
                     dl_dir,
                 )
-                self.assertTrue(os.path.isfile(os.path.join(dl_dir, "discFed_1.geojson")))
-                self.assertFalse(os.path.exists(os.path.join(dl_dir, "discFed_2.geojson")))
-                self.assertFalse(os.path.exists(os.path.join(dl_dir, "discFed_3.geojson")))
+                self.assertTrue(os.path.isfile(os.path.join(dl_dir, "discFedAid_1.geojson")))
+                self.assertFalse(os.path.exists(os.path.join(dl_dir, "discFedAid_2.geojson")))
+                self.assertFalse(os.path.exists(os.path.join(dl_dir, "discFedAid_3.geojson")))
 
 
 if __name__ == "__main__":
