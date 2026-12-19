@@ -20,6 +20,7 @@ class ConverterApp:
             "S-57 Maritime Charts (ENC)": "converters.s57.script",
             "USCG Light Lists (GeoJSON)": "converters.lightlist.script",
             "Local Notice to Mariners (LNM GeoJSON)": "converters.lnm.script",
+            "NOAA ENC Product Catalog (ISO 19115 XML)": "converters.enccatalog.script",
         }
         self.setup_ui()
 
@@ -142,6 +143,10 @@ class ConverterApp:
                     f"file={base_name}",
                     "data.parquet",
                 )
+        elif "ENC Product Catalog" in mode:
+            calculated_path = os.path.join(
+                self.base_output_dir, "enccatalog", "enc_catalog.parquet"
+            ).replace("\\", "/")
         else:
             layer_clean = resolve_target_layer(filename)
             calculated_path = os.path.join(
@@ -152,11 +157,12 @@ class ConverterApp:
 
     def browse_input(self):
         mode = self.mode_var.get()
-        file_types = (
-            [("S-57 Charts", "*.000")]
-            if "S-57" in mode
-            else [("GeoJSON Spatial Data", "*.geojson;*.json")]
-        )
+        if "S-57" in mode:
+            file_types = [("S-57 Charts", "*.000")]
+        elif "ENC Product Catalog" in mode:
+            file_types = [("ISO 19115 Catalog XML", "*.xml")]
+        else:
+            file_types = [("GeoJSON Spatial Data", "*.geojson;*.json")]
         file_types.append(("All Vector Files", "*.*"))
 
         path = filedialog.askopenfilename(
