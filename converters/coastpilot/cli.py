@@ -14,7 +14,7 @@ try:
 except ImportError:
     from converters.coastpilot.script import convert
 
-DEFAULT_BASE_URL = "https://noaa.gov"
+DEFAULT_BASE_URL = "https://nauticalcharts.noaa.gov/publications/coast-pilot/files"
 DEFAULT_INPUT_DIR = "data/input/coastpilot"
 DEFAULT_OUTPUT_ROOT = "data/output"
 DEFAULT_TIMEOUT_SEC = 60.0
