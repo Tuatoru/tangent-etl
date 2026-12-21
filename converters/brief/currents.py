@@ -8,12 +8,23 @@ COOPS_STATIONS_URL = (
     "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json"
     "?type=currentpredictions"
 )
+COOPS_TIDE_STATIONS_URL = (
+    "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json"
+    "?type=tidepredictions"
+)
 COOPS_DATAGETTER_URL = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
 
 EARTH_RADIUS_NM = 3440.065
 DEFAULT_MAX_DISTANCE_NM = 25.0
 DEFAULT_TIMEOUT_SEC = 15.0
 USER_AGENT = "tangent-marine-brief/1.0"
+
+_TIDE_TYPE_MAP = {
+    "H": "HIGH",
+    "HIGH": "HIGH",
+    "L": "LOW",
+    "LOW": "LOW",
+}
 
 
 def _fetch_json(url: str, timeout_sec: float = DEFAULT_TIMEOUT_SEC) -> dict[str, Any]:
@@ -188,6 +199,86 @@ def fetch_currents(
         f"{COOPS_DATAGETTER_URL}?{params}", timeout_sec=timeout_sec
     )
     parsed = parse_currents_predictions(predictions_payload, station)
+    if parsed is None:
+        return None, "unavailable"
+    return parsed, "ok"
+
+
+def parse_tide_predictions(
+    payload: dict[str, Any], station_meta: dict[str, Any]
+) -> dict[str, Any] | None:
+    if "error" in payload:
+        return None
+
+    rows = payload.get("predictions")
+    if not isinstance(rows, list) or not rows:
+        return None
+
+    events: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw_type = str(row.get("type") or row.get("Type") or "").strip().upper()
+        event_type = _TIDE_TYPE_MAP.get(raw_type)
+        if event_type is None:
+            continue
+
+        raw_height = _opt_float(
+            row.get("v") if row.get("v") is not None else row.get("Value")
+        )
+        height_ft = round(raw_height, 2) if raw_height is not None else None
+
+        events.append(
+            {
+                "time_utc": _normalize_coops_time_utc(row.get("t") or row.get("Time")),
+                "event_type": event_type,
+                "height_ft": height_ft,
+            }
+        )
+
+    if not events:
+        return None
+
+    return {
+        "station_id": station_meta["station_id"],
+        "station_name": station_meta["station_name"],
+        "distance_nm": station_meta["distance_nm"],
+        "datum": "MLLW",
+        "units": "ft",
+        "events": events,
+    }
+
+
+def fetch_tides(
+    lat: float,
+    lon: float,
+    max_distance_nm: float = DEFAULT_MAX_DISTANCE_NM,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+) -> tuple[dict[str, Any] | None, str]:
+    """Fetches today's NOAA CO-OPS High/Low tide predictions (MLLW) within max_distance_nm."""
+    stations_payload = _fetch_json(COOPS_TIDE_STATIONS_URL, timeout_sec=timeout_sec)
+    station = find_nearest_station(
+        stations_payload, lat, lon, max_distance_nm=max_distance_nm
+    )
+    if station is None:
+        return None, "unavailable"
+
+    params = urllib.parse.urlencode(
+        {
+            "product": "predictions",
+            "station": station["station_id"],
+            "date": "today",
+            "datum": "MLLW",
+            "time_zone": "gmt",
+            "units": "english",
+            "interval": "hilo",
+            "format": "json",
+        }
+    )
+    predictions_payload = _fetch_json(
+        f"{COOPS_DATAGETTER_URL}?{params}", timeout_sec=timeout_sec
+    )
+    parsed = parse_tide_predictions(predictions_payload, station)
     if parsed is None:
         return None, "unavailable"
     return parsed, "ok"

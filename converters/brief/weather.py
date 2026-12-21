@@ -1,4 +1,5 @@
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -6,6 +7,27 @@ from typing import Any
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 OPEN_METEO_MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
 NWS_ALERTS_URL = "https://api.weather.gov/alerts/active"
+NWS_ZONES_URL = "https://api.weather.gov/zones"
+NWS_ZONE_FORECAST_BASE_URL = "https://api.weather.gov/zones/forecast"
+
+NWS_MARINE_ZONE_PREFIXES = (
+    "ANZ",
+    "AMZ",
+    "GMZ",
+    "PZZ",
+    "PKZ",
+    "PHZ",
+    "PMZ",
+    "LCZ",
+    "LEZ",
+    "LHZ",
+    "LMZ",
+    "LOZ",
+    "LSZ",
+    "SLZ",
+)
+HARBOR_PROBE_OFFSET_DEG = 0.025
+MAX_COASTAL_PERIODS = 6
 
 METERS_PER_NM = 1852.0
 FEET_PER_METER = 3.28084
@@ -25,6 +47,19 @@ def _fetch_json(
     req = urllib.request.Request(url, headers=req_headers)
     with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _fetch_nws_json(
+    url: str, timeout_sec: float = DEFAULT_TIMEOUT_SEC
+) -> dict[str, Any]:
+    return _fetch_json(
+        url,
+        headers={
+            "User-Agent": NWS_USER_AGENT,
+            "Accept": "application/geo+json",
+        },
+        timeout_sec=timeout_sec,
+    )
 
 
 def _opt_float(val: Any) -> float | None:
@@ -235,12 +270,112 @@ def fetch_nws_alerts(
     lat: float, lon: float, timeout_sec: float = DEFAULT_TIMEOUT_SEC
 ) -> list[dict[str, Any]]:
     params = urllib.parse.urlencode({"point": f"{lat:.4f},{lon:.4f}"})
-    payload = _fetch_json(
+    payload = _fetch_nws_json(
         f"{NWS_ALERTS_URL}?{params}",
-        headers={
-            "User-Agent": NWS_USER_AGENT,
-            "Accept": "application/geo+json",
-        },
         timeout_sec=timeout_sec,
     )
     return parse_nws_alerts_payload(payload)
+
+
+def _extract_marine_zone(payload: dict[str, Any]) -> tuple[str, str] | None:
+    features = payload.get("features")
+    if not isinstance(features, list):
+        return None
+
+    fallback: tuple[str, str] | None = None
+    for feat in features:
+        if not isinstance(feat, dict):
+            continue
+        props = feat.get("properties")
+        if not isinstance(props, dict):
+            continue
+
+        raw_id = props.get("id") or feat.get("id") or ""
+        zone_id = str(raw_id).strip().rsplit("/", 1)[-1].upper()
+        if not zone_id or not zone_id.startswith(NWS_MARINE_ZONE_PREFIXES):
+            continue
+
+        zone_name = str(props.get("name") or zone_id).strip() or zone_id
+        zone_type = str(props.get("type") or "").strip().lower()
+        if zone_type in ("coastal", "marine"):
+            return zone_id, zone_name
+        if fallback is None:
+            fallback = (zone_id, zone_name)
+
+    return fallback
+
+
+def parse_coastal_forecast_payload(
+    payload: dict[str, Any], zone_id: str, zone_name: str
+) -> dict[str, Any]:
+    props = payload.get("properties")
+    if not isinstance(props, dict):
+        raise ValueError("NWS coastal forecast payload missing 'properties' object")
+
+    raw_updated = props.get("updated")
+    updated_utc = (
+        str(raw_updated).strip()
+        if raw_updated is not None and str(raw_updated).strip()
+        else None
+    )
+
+    periods: list[dict[str, str]] = []
+    raw_periods = props.get("periods")
+    if isinstance(raw_periods, list):
+        for period in raw_periods[:MAX_COASTAL_PERIODS]:
+            if not isinstance(period, dict):
+                continue
+            name = str(period.get("name") or "").strip()
+            detailed = str(period.get("detailedForecast") or "").strip()
+            if name or detailed:
+                periods.append({"name": name, "detailed_forecast": detailed})
+
+    return {
+        "zone_id": zone_id,
+        "zone_name": zone_name,
+        "updated_utc": updated_utc,
+        "periods": periods,
+    }
+
+
+def fetch_coastal_forecast(
+    lat: float, lon: float, timeout_sec: float = DEFAULT_TIMEOUT_SEC
+) -> tuple[dict[str, Any] | None, str]:
+    """Resolves the nearest NWS marine zone and fetches its text Coastal Waters Forecast."""
+    probe_points = [
+        (lat, lon),
+        (lat + HARBOR_PROBE_OFFSET_DEG, lon),
+        (lat - HARBOR_PROBE_OFFSET_DEG, lon),
+        (lat, lon + HARBOR_PROBE_OFFSET_DEG),
+        (lat, lon - HARBOR_PROBE_OFFSET_DEG),
+    ]
+
+    zone: tuple[str, str] | None = None
+    for probe_lat, probe_lon in probe_points:
+        params = urllib.parse.urlencode({"point": f"{probe_lat:.4f},{probe_lon:.4f}"})
+        try:
+            zones_payload = _fetch_nws_json(
+                f"{NWS_ZONES_URL}?{params}",
+                timeout_sec=timeout_sec,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                continue
+            raise
+        zone = _extract_marine_zone(zones_payload)
+        if zone is not None:
+            break
+
+    if zone is None:
+        return None, "unavailable"
+
+    zone_id, zone_name = zone
+    forecast_url = f"{NWS_ZONE_FORECAST_BASE_URL}/{urllib.parse.quote(zone_id)}/forecast"
+    try:
+        forecast_payload = _fetch_nws_json(forecast_url, timeout_sec=timeout_sec)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None, "unavailable"
+        raise
+
+    return parse_coastal_forecast_payload(forecast_payload, zone_id, zone_name), "ok"

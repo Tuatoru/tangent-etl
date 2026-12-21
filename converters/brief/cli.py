@@ -7,11 +7,21 @@ from typing import Any
 
 try:
     from ..lnm.cli import run_batch as run_lnm_batch
-    from .currents import fetch_currents
-    from .weather import fetch_marine, fetch_nws_alerts, fetch_weather
+    from .currents import fetch_currents, fetch_tides
+    from .weather import (
+        fetch_coastal_forecast,
+        fetch_marine,
+        fetch_nws_alerts,
+        fetch_weather,
+    )
 except ImportError:
-    from converters.brief.currents import fetch_currents
-    from converters.brief.weather import fetch_marine, fetch_nws_alerts, fetch_weather
+    from converters.brief.currents import fetch_currents, fetch_tides
+    from converters.brief.weather import (
+        fetch_coastal_forecast,
+        fetch_marine,
+        fetch_nws_alerts,
+        fetch_weather,
+    )
     from converters.lnm.cli import run_batch as run_lnm_batch
 
 
@@ -69,6 +79,15 @@ def build_morning_brief(
         source_status["alerts"] = "error"
         source_errors["alerts"] = str(exc)
 
+    coastal_forecast: dict[str, Any] | None = None
+    try:
+        coastal_forecast, coastal_status = fetch_coastal_forecast(lat, lon)
+        source_status["coastal_forecast"] = coastal_status
+    except Exception as exc:
+        coastal_forecast = None
+        source_status["coastal_forecast"] = "error"
+        source_errors["coastal_forecast"] = str(exc)
+
     currents: dict[str, Any] | None = None
     try:
         currents, currents_status = fetch_currents(lat, lon)
@@ -77,6 +96,15 @@ def build_morning_brief(
         currents = None
         source_status["currents"] = "error"
         source_errors["currents"] = str(exc)
+
+    tides: dict[str, Any] | None = None
+    try:
+        tides, tides_status = fetch_tides(lat, lon)
+        source_status["tides"] = tides_status
+    except Exception as exc:
+        tides = None
+        source_status["tides"] = "error"
+        source_errors["tides"] = str(exc)
 
     lnm_sync: dict[str, Any] | None = None
     if with_lnm:
@@ -99,7 +127,9 @@ def build_morning_brief(
         "weather": weather,
         "marine": marine,
         "alerts": alerts,
+        "coastal_forecast": coastal_forecast,
         "currents": currents,
+        "tides": tides,
         "lnm_sync": lnm_sync,
         "source_status": source_status,
         "source_errors": source_errors,
