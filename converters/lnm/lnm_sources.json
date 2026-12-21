@@ -11,6 +11,7 @@
     "discPriAid_3.geojson": "ATON_CHANGES",
 
     "bridge_1.geojson": "BRIDGES",
+    "bridgeLine_1.geojson": "BRIDGES",
     "bridgePoly_1.geojson": "BRIDGES",
 
     "hazNav_1.geojson": "HAZARDS",
@@ -19,6 +20,7 @@
     "marCon_1.geojson": "HAZARDS",
     "marConLine_1.geojson": "HAZARDS",
     "marConPoly_1.geojson": "HAZARDS",
+    "marConPoly_2.geojson": "HAZARDS",
 
     "navalAct_1.geojson": "OPERATIONS",
     "navalActLine_1.geojson": "OPERATIONS",
@@ -31,7 +33,12 @@
     "autoVesselPoly_1.geojson": "OPERATIONS",
     "spaceOps_1.geojson": "OPERATIONS",
     "spaceOpsPoly_1.geojson": "OPERATIONS",
+    "tessAdv_1.geojson": "OPERATIONS",
+    "tessAdvLine_1.geojson": "OPERATIONS",
     "tessAdvPoly_1.geojson": "OPERATIONS",
+    "msib_1.geojson": "OPERATIONS",
+    "msibLine_1.geojson": "OPERATIONS",
+    "msibPoly_1.geojson": "OPERATIONS",
 
     "marEvent_1.geojson": "MARINE_EVENTS",
     "marEventLine_1.geojson": "MARINE_EVENTS",
