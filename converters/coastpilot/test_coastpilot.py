@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 from shapely.geometry import Point, Polygon
 
 from converters.coastpilot.cli import (
+    DEFAULT_BASE_URL,
     download_coastpilot_zip,
     install_volumes,
     main as cli_main,
@@ -241,7 +242,10 @@ class CoastPilotTests(unittest.TestCase):
         zip_bytes = _build_coastpilot_zip_bytes(2)
 
         def fake_urlopen(req, timeout=60.0):
-            self.assertEqual(req.full_url, "https://noaa.gov/cp2/CPB2_WEB.zip")
+            self.assertEqual(
+                req.full_url,
+                f"{DEFAULT_BASE_URL.rstrip('/')}/cp2/CPB2_WEB.zip",
+            )
             return io.BytesIO(zip_bytes)
 
         with tempfile.TemporaryDirectory() as tmp:

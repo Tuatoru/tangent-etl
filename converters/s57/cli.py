@@ -15,7 +15,7 @@ try:
 except ImportError:
     from converters.s57.script import convert
 
-DEFAULT_BASE_URL = "https://noaa.gov"
+DEFAULT_BASE_URL = "https://charts.noaa.gov/ENCs"
 DEFAULT_INPUT_DIR = "data/input/enc"
 DEFAULT_OUTPUT_ROOT = "data/output"
 DEFAULT_TIMEOUT_SEC = 60.0

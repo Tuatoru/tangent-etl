@@ -67,7 +67,7 @@ class S57CliTests(unittest.TestCase):
                     status_callback=lambda _: None,
                 )
 
-            self.assertEqual(seen_urls, ["https://noaa.gov/US5RI1CC.zip"])
+            self.assertEqual(seen_urls, ["https://charts.noaa.gov/ENCs/US5RI1CC.zip"])
             self.assertEqual(seen_headers.get("user-agent"), "tangent-etl/1.0")
 
             cached_zip = os.path.join(in_dir, "US5RI1CC.zip")
@@ -103,8 +103,8 @@ class S57CliTests(unittest.TestCase):
 
     def test_cli_main_end_to_end_multi_cell_download(self):
         payloads = {
-            "https://noaa.gov/US5RI1CC.zip": _build_enc_zip_bytes("US5RI1CC"),
-            "https://noaa.gov/US5RI1CD.zip": _build_enc_zip_bytes("US5RI1CD"),
+            "https://charts.noaa.gov/ENCs/US5RI1CC.zip": _build_enc_zip_bytes("US5RI1CC"),
+            "https://charts.noaa.gov/ENCs/US5RI1CD.zip": _build_enc_zip_bytes("US5RI1CD"),
         }
 
         def fake_urlopen(req, timeout=60.0):
@@ -155,7 +155,7 @@ class S57CliTests(unittest.TestCase):
             catalog_table = pa.table(
                 {
                     "cell_name": ["US5RI1CC"],
-                    "download_url": ["https://charts.noaa.gov/ENCs/US5RI1CC.zip"],
+                    "download_url": ["https://charts.noaa.gov/custom/US5RI1CC.zip"],
                 }
             )
             pq.write_table(catalog_table, os.path.join(catalog_dir, "enc_catalog.parquet"))
@@ -195,8 +195,8 @@ class S57CliTests(unittest.TestCase):
             self.assertEqual(
                 seen_urls,
                 [
-                    "https://charts.noaa.gov/ENCs/US5RI1CC.zip",
-                    "https://noaa.gov/US5RI1CD.zip",
+                    "https://charts.noaa.gov/custom/US5RI1CC.zip",
+                    "https://charts.noaa.gov/ENCs/US5RI1CD.zip",
                 ],
             )
             self.assertEqual(mock_convert.call_count, 1)
