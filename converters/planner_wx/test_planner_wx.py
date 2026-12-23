@@ -166,6 +166,157 @@ class PlannerWxTests(unittest.TestCase):
             )
         )
 
+    def test_marine_discussions_multi_wfo_single_waypoint_reuse_and_fault_isolation(self):
+        wx_payload = {
+            "hourly": {
+                "time": ["2026-12-21T12:00", "2026-12-21T14:00", "2026-12-21T17:00"],
+                "wind_speed_10m": [12.0, 14.0, 16.0],
+                "wind_gusts_10m": [16.0, 18.0, 22.0],
+                "wind_direction_10m": [210, 215, 220],
+                "visibility": [18520, 18520, 18520],
+            }
+        }
+        marine_payload = {
+            "hourly": {
+                "time": ["2026-12-21T12:00", "2026-12-21T14:00", "2026-12-21T17:00"],
+                "wave_height": [0.8, 1.0, 1.2],
+                "wave_period": [6.0, 6.5, 7.0],
+                "wave_direction": [190, 195, 200],
+            }
+        }
+
+        def fake_fetch_json(url, headers=None, timeout_sec=15.0):
+            return marine_payload if "marine-api.open-meteo.com" in url else wx_payload
+
+        okx_afd = {
+            "wfo": "OKX",
+            "office_name": "NWS New York, NY",
+            "issued_utc": "2026-12-21T11:30:00Z",
+            "marine_text": "SCA for Long Island Sound.",
+        }
+        box_afd = {
+            "wfo": "BOX",
+            "office_name": "NWS Boston/Norton, MA",
+            "issued_utc": "2026-12-21T11:45:00Z",
+            "marine_text": "Rough seas near Block Island.",
+        }
+
+        # 1. Multi-WFO route (> 15 NM -> Leg Midpoint + Arrival) uses origin for departure and dest for arrival
+        seen_coords: list[tuple[float, float]] = []
+
+        def fake_multi_afd(lat, lon):
+            seen_coords.append((lat, lon))
+            return (okx_afd, "ok") if len(seen_coords) == 1 else (box_afd, "ok")
+
+        with (
+            patch("converters.planner_wx.cli._fetch_json", side_effect=fake_fetch_json),
+            patch("converters.planner_wx.cli.fetch_currents", return_value=(None, "unavailable")),
+            patch("converters.planner_wx.cli.fetch_marine_discussion", side_effect=fake_multi_afd),
+        ):
+            multi_report = build_route_wx(
+                origin_lat=41.35,
+                origin_lon=-72.09,
+                dest_lat=41.18,
+                dest_lon=-71.56,
+                depart_utc="2026-12-21T12:00:00Z",
+            )
+
+        self.assertEqual(seen_coords, [(41.35, -72.09), (41.18, -71.56)])
+        self.assertEqual(multi_report["marine_discussions"]["departure"], okx_afd)
+        self.assertEqual(multi_report["marine_discussions"]["arrival"], box_afd)
+        self.assertEqual(multi_report["source_status"]["marine_discussions"], "ok")
+
+        # 1b. Short hop (<= 15 NM, only Arrival in waypoints) still fetches both origin and dest AFDs
+        short_coords: list[tuple[float, float]] = []
+
+        def fake_short_afd(lat, lon):
+            short_coords.append((lat, lon))
+            return (okx_afd, "ok") if len(short_coords) == 1 else (box_afd, "ok")
+
+        with (
+            patch("converters.planner_wx.cli._fetch_json", side_effect=fake_fetch_json),
+            patch("converters.planner_wx.cli.fetch_currents", return_value=(None, "unavailable")),
+            patch("converters.planner_wx.cli.fetch_marine_discussion", side_effect=fake_short_afd),
+        ):
+            short_report = build_route_wx(
+                origin_lat=41.32,
+                origin_lon=-71.90,
+                dest_lat=41.28,
+                dest_lon=-71.75,
+                depart_utc="2026-12-21T12:00:00Z",
+            )
+
+        self.assertEqual([w["name"] for w in short_report["waypoints"]], ["Arrival"])
+        self.assertEqual(short_coords, [(41.32, -71.90), (41.28, -71.75)])
+        self.assertEqual(short_report["marine_discussions"]["departure"], okx_afd)
+        self.assertEqual(short_report["marine_discussions"]["arrival"], box_afd)
+        self.assertEqual(short_report["source_status"]["marine_discussions"], "ok")
+
+        # 2. Single-waypoint route (no origin) reuses departure_afd without duplicate calls
+        with (
+            patch("converters.planner_wx.cli._fetch_json", side_effect=fake_fetch_json),
+            patch("converters.planner_wx.cli.fetch_currents", return_value=(None, "unavailable")),
+            patch(
+                "converters.planner_wx.cli.fetch_marine_discussion",
+                return_value=(box_afd, "ok"),
+            ) as mock_single_afd,
+        ):
+            single_report = build_route_wx(
+                dest_lat=41.18,
+                dest_lon=-71.56,
+                depart_utc="2026-12-21T12:00:00Z",
+            )
+
+        mock_single_afd.assert_called_once_with(41.18, -71.56)
+        self.assertEqual(single_report["marine_discussions"]["departure"], box_afd)
+        self.assertEqual(single_report["marine_discussions"]["arrival"], box_afd)
+        self.assertEqual(single_report["source_status"]["marine_discussions"], "ok")
+
+        # 3. Fault isolation: departure exception does not block arrival or rest of report
+        def fake_partial_err(lat, lon):
+            if abs(lat - 41.18) < 0.01:
+                return box_afd, "ok"
+            raise urllib.error.URLError("OKX AFD timeout")
+
+        with (
+            patch("converters.planner_wx.cli._fetch_json", side_effect=fake_fetch_json),
+            patch("converters.planner_wx.cli.fetch_currents", return_value=(None, "unavailable")),
+            patch("converters.planner_wx.cli.fetch_marine_discussion", side_effect=fake_partial_err),
+        ):
+            partial_report = build_route_wx(
+                origin_lat=41.35,
+                origin_lon=-72.09,
+                dest_lat=41.18,
+                dest_lon=-71.56,
+                depart_utc="2026-12-21T12:00:00Z",
+            )
+
+        self.assertIsNone(partial_report["marine_discussions"]["departure"])
+        self.assertEqual(partial_report["marine_discussions"]["arrival"], box_afd)
+        self.assertEqual(partial_report["source_status"]["marine_discussions"], "partial")
+        self.assertIn("marine_discussion:departure", partial_report["source_errors"])
+
+        # 4. Unavailable AFD returns (None, "unavailable") cleanly
+        with (
+            patch("converters.planner_wx.cli._fetch_json", side_effect=fake_fetch_json),
+            patch("converters.planner_wx.cli.fetch_currents", return_value=(None, "unavailable")),
+            patch(
+                "converters.planner_wx.cli.fetch_marine_discussion",
+                return_value=(None, "unavailable"),
+            ),
+        ):
+            unavail_report = build_route_wx(
+                dest_lat=43.50,
+                dest_lon=7.00,
+                depart_utc="2026-12-21T12:00:00Z",
+            )
+
+        self.assertEqual(
+            unavail_report["marine_discussions"],
+            {"departure": None, "arrival": None},
+        )
+        self.assertEqual(unavail_report["source_status"]["marine_discussions"], "unavailable")
+
     def test_waypoint_eta_sampling_fault_isolation_and_cli_atomic_write(self):
         # New London (41.35, -72.09) -> Block Island (41.18, -71.56) is ~26.2 NM (> 15 NM)
         times = [
@@ -206,6 +357,12 @@ class PlannerWxTests(unittest.TestCase):
                 }
             ],
         }
+        afd_sample = {
+            "wfo": "OKX",
+            "office_name": "NWS New York, NY",
+            "issued_utc": "2026-12-21T11:30:00Z",
+            "marine_text": "SCA tonight.",
+        }
 
         def fake_fetch_json(url, headers=None, timeout_sec=15.0):
             if "marine-api.open-meteo.com" in url:
@@ -224,6 +381,10 @@ class PlannerWxTests(unittest.TestCase):
             patch(
                 "converters.planner_wx.cli.fetch_currents",
                 return_value=(currents_sample, "ok"),
+            ),
+            patch(
+                "converters.planner_wx.cli.fetch_marine_discussion",
+                return_value=(afd_sample, "ok"),
             ),
             patch(
                 "converters.planner_wx.cli.fetch_station_observation",
@@ -248,6 +409,8 @@ class PlannerWxTests(unittest.TestCase):
         self.assertEqual(report["waypoints"][1]["forecast"]["forecast_time_utc"], "2026-12-21T17:00:00Z")
         self.assertEqual(report["waypoints"][1]["forecast"]["wind_kt"], 22.0)
         self.assertEqual(report["waypoints"][1]["forecast"]["wave_height_ft"], 6.6)
+        self.assertEqual(report["marine_discussions"]["departure"], afd_sample)
+        self.assertEqual(report["marine_discussions"]["arrival"], afd_sample)
         self.assertEqual(len(report["hazards"]), 1)
         self.assertEqual(report["hazards"][0]["code"], "WIND_AGAINST_CURRENT")
         self.assertEqual([o["station_id"] for o in report["observations"]], ["44097", "LDLC3"])
@@ -276,6 +439,10 @@ class PlannerWxTests(unittest.TestCase):
                     return_value=(None, "unavailable"),
                 ),
                 patch(
+                    "converters.planner_wx.cli.fetch_marine_discussion",
+                    return_value=(afd_sample, "ok"),
+                ),
+                patch(
                     "converters.planner_wx.cli.fetch_station_observation",
                     side_effect=fake_obs,
                 ),
@@ -290,6 +457,7 @@ class PlannerWxTests(unittest.TestCase):
             self.assertEqual(len(saved["waypoints"]), 1)
             self.assertEqual(saved["waypoints"][0]["name"], "Arrival")
             self.assertEqual(saved["observations"][0]["station_id"], "44097")
+            self.assertEqual(saved["marine_discussions"]["departure"]["wfo"], "OKX")
 
 
 if __name__ == "__main__":

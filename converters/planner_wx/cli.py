@@ -15,6 +15,7 @@ try:
         OPEN_METEO_FORECAST_URL,
         OPEN_METEO_MARINE_URL,
         _fetch_json,
+        fetch_marine_discussion,
     )
     from .observations import fetch_station_observation
 except ImportError:
@@ -25,6 +26,7 @@ except ImportError:
         OPEN_METEO_FORECAST_URL,
         OPEN_METEO_MARINE_URL,
         _fetch_json,
+        fetch_marine_discussion,
     )
     from converters.planner_wx.observations import fetch_station_observation
 
@@ -310,6 +312,57 @@ def write_route_wx_atomic(payload: dict[str, Any], output_root: str) -> str:
     return target_path
 
 
+def _fetch_route_marine_discussions(
+    dest_lat: float,
+    dest_lon: float,
+    origin_lat: float | None,
+    origin_lon: float | None,
+    source_status: dict[str, str],
+    source_errors: dict[str, str],
+) -> dict[str, dict[str, Any] | None]:
+    has_origin = origin_lat is not None and origin_lon is not None
+    dep_lat = float(origin_lat) if has_origin else float(dest_lat)
+    dep_lon = float(origin_lon) if has_origin else float(dest_lon)
+    arr_lat = float(dest_lat)
+    arr_lon = float(dest_lon)
+
+    departure_afd: dict[str, Any] | None = None
+    dep_status = "unavailable"
+    try:
+        departure_afd, dep_status = fetch_marine_discussion(dep_lat, dep_lon)
+    except Exception as exc:
+        departure_afd = None
+        dep_status = "error"
+        source_errors["marine_discussion:departure"] = str(exc)
+
+    arrival_afd: dict[str, Any] | None = None
+    if arr_lat == dep_lat and arr_lon == dep_lon:
+        arrival_afd = departure_afd
+        arr_status = dep_status
+    else:
+        arr_status = "unavailable"
+        try:
+            arrival_afd, arr_status = fetch_marine_discussion(arr_lat, arr_lon)
+        except Exception as exc:
+            arrival_afd = None
+            arr_status = "error"
+            source_errors["marine_discussion:arrival"] = str(exc)
+
+    if dep_status == "ok" and arr_status == "ok":
+        source_status["marine_discussions"] = "ok"
+    elif dep_status == "ok" or arr_status == "ok":
+        source_status["marine_discussions"] = "partial"
+    elif dep_status == "error" or arr_status == "error":
+        source_status["marine_discussions"] = "error"
+    else:
+        source_status["marine_discussions"] = "unavailable"
+
+    return {
+        "departure": departure_afd,
+        "arrival": arrival_afd,
+    }
+
+
 def build_route_wx(
     dest_lat: float,
     dest_lon: float,
@@ -354,6 +407,15 @@ def build_route_wx(
     except Exception as exc:
         source_status["currents"] = "error"
         source_errors["currents"] = str(exc)
+
+    marine_discussions = _fetch_route_marine_discussions(
+        dest_lat=dest_lat,
+        dest_lon=dest_lon,
+        origin_lat=origin_lat,
+        origin_lon=origin_lon,
+        source_status=source_status,
+        source_errors=source_errors,
+    )
 
     hazards: list[dict[str, Any]] = []
     arrival_wp = waypoints[-1]
@@ -406,6 +468,7 @@ def build_route_wx(
         },
         "waypoints": waypoints,
         "currents": currents,
+        "marine_discussions": marine_discussions,
         "hazards": hazards,
         "observations": observations,
         "source_status": source_status,
