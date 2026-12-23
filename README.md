@@ -2,7 +2,7 @@
 
 Headless maritime data ingestion, enrichment, and GeoParquet `1.0.0` conversion pipeline for [`tangent`](https://github.com).
 
-Converts NOAA Electronic Navigational Charts (S-57), the NOAA ENC Product Catalog (ISO 19115 XML), USCG Light Lists, USCG Local Notice to Mariners (MSI/LNM), NOAA Coast Pilot volumes, and Morning Brief weather/marine/current feeds into Hive-partitioned GeoParquet `1.0.0` (`EPSG:4326`) datasets optimized for fast spatial pruning on a Raspberry Pi.
+Converts NOAA Electronic Navigational Charts (S-57), the NOAA ENC Product Catalog (ISO 19115 XML), USCG Light Lists, USCG Local Notice to Mariners (MSI/LNM), NOAA Coast Pilot volumes, NDBC weather/wave station catalogs, Passage Planner route weather briefings, and Morning Brief marine/weather/tide/current feeds into Hive-partitioned GeoParquet `1.0.0` (`EPSG:4326`) datasets and offline JSON snapshots optimized for fast spatial pruning on a Raspberry Pi.
 
 ---
 
@@ -11,12 +11,14 @@ Converts NOAA Electronic Navigational Charts (S-57), the NOAA ENC Product Catalo
 ```text
 tangent-etl/
 └── converters/
-    ├── brief/          # Open-Meteo weather/marine, NWS alerts, NOAA CO-OPS tidal currents (+ optional LNM)
+    ├── brief/          # Open-Meteo weather/marine, NWS alerts, CWF & AFD (.MARINE), CO-OPS tides/currents (+ optional LNM)
     ├── coastpilot/     # NOAA US Coast Pilot XML/ZIP -> geocoded GeoParquet paragraphs (Volumes 1–10)
     ├── enccatalog/     # NOAA ENC Product Catalog (ISO 19115 XML) -> cell footprints & download URLs
     ├── lightlist/      # USCG Light List GeoJSON -> enriched ATON GeoParquet (Districts D01–D17)
     ├── lnm/            # USCG MSI/LNM GeoJSON -> approved & enriched navigational notice layers
-    └── s57/            # NOAA S-57 (.000 / .zip) -> enriched buoy, beacon, light, bridge & hazard layers
+    ├── planner_wx/     # Passage waypoint ETA weather/seas, live NDBC buoys & departure/arrival NWS .MARINE AFDs
+    ├── s57/            # NOAA S-57 (.000 / .zip) -> enriched buoy, beacon, light, bridge & hazard layers
+    └── stations/       # NOAA NDBC active meteorological/wave station catalog -> stations.parquet
 ```
 
 ---
@@ -104,25 +106,43 @@ python -m converters.lnm.cli --input-dir data/input/lnm --output-root data/outpu
 ```
 
 ### 6. Morning Brief & LNM Sync (`converters.brief.cli`)
-Fetches Open-Meteo marine/atmospheric 12-hour forecasts, active NWS marine alerts, and nearest NOAA CO-OPS tidal current predictions (within 25 NM), writing `brief/morning_brief.json` atomically.
+Fetches Open-Meteo marine/atmospheric 12-hour forecasts, active NWS marine alerts, NWS Coastal Waters Forecast (`CWF`), NWS Area Forecast Discussion (`.MARINE` AFD), and nearest NOAA CO-OPS tidal current and MLLW tide-height predictions, writing `brief/morning_brief.json` atomically.
 
 ```bash
 # Fetch Morning Brief + refresh LNM overlays for anchor coordinates
 python -m converters.brief.cli --lat 41.3193 --lon -71.9888 --output-root data/output --with-lnm
 ```
 
+### 7. NDBC Station Catalog (`converters.stations.cli`)
+Downloads NOAA NDBC `activestations.xml` and writes active coastal/offshore weather and wave stations to `stations/stations.parquet` for offline corridor buoy discovery in Passage Planner.
+
+```bash
+python -m converters.stations.cli --download --output-root data/output
+```
+
+### 8. Passage Planner Weather & Route Briefing (`converters.planner_wx.cli`)
+Fetches waypoint ETA weather/seas forecasts (`Open-Meteo`), `WIND_AGAINST_CURRENT` advisories, live NDBC buoy observations, and departure/arrival NWS `.MARINE` Area Forecast Discussions (`AFD`), writing `planner/route_wx.json` atomically.
+
+```bash
+python -m converters.planner_wx.cli --waypoints-json '[{"name":"Start","lat":41.3193,"lon":-71.9888,"eta_utc":"2026-12-23T12:00:00Z"}]' --output-root data/output
+```
+
 ---
 
 ## Output Directory Layout (`--output-root`)
 
-All converters write GeoParquet `1.0.0` (`EPSG:4326`) partitions into the exact layout read by `tangent`:
+All converters write GeoParquet `1.0.0` (`EPSG:4326`) partitions and JSON snapshots into the exact layout read by `tangent`:
 
 ```text
 data/output/
 ├── brief/
 │   └── morning_brief.json
+├── planner/
+│   └── route_wx.json
 ├── enccatalog/
 │   └── enc_catalog.parquet
+├── stations/
+│   └── stations.parquet
 ├── enc/s57/
 │   └── layer=<LAYER>/cell=<CELL_ID>/data.parquet
 ├── lightlist/layer=LIGHTLIST/
