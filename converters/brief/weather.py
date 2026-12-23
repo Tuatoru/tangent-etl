@@ -1,4 +1,5 @@
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -9,6 +10,8 @@ OPEN_METEO_MARINE_URL = "https://marine-api.open-meteo.com/v1/marine"
 NWS_ALERTS_URL = "https://api.weather.gov/alerts/active"
 NWS_ZONES_URL = "https://api.weather.gov/zones"
 NWS_ZONE_FORECAST_BASE_URL = "https://api.weather.gov/zones/forecast"
+NWS_POINTS_URL = "https://api.weather.gov/points"
+NWS_AFD_LOCATIONS_URL = "https://api.weather.gov/products/types/AFD/locations"
 
 NWS_MARINE_ZONE_PREFIXES = (
     "ANZ",
@@ -35,6 +38,15 @@ DEFAULT_TIMEOUT_SEC = 15.0
 OPEN_METEO_USER_AGENT = "tangent-etl/1.0"
 NWS_USER_AGENT = "tangent-marine-brief/1.0"
 
+_AFD_HEADER_SCAN_LINES = 15
+_AFD_OFFICE_LINE_RE = re.compile(r"^National\s+Weather\s+Service\s+(.+)$", re.IGNORECASE)
+_AFD_STATE_SUFFIX_RE = re.compile(r"^(.+?)\s+([A-Za-z]{2})$")
+_AFD_MARINE_HEADER_RE = re.compile(r"(?im)^[ \t]*\.MARINE\.\.\.")
+_AFD_NEXT_SECTION_RE = re.compile(
+    r"(?m)^[ \t]*(?:&&|\$\$|\.[A-Z]{2,}[A-Z0-9 /&_-]*(?:\.\.\.|[ \t]*$))"
+)
+_PARA_BREAK_RE = re.compile(r"\r?\n[ \t]*\r?\n+")
+
 
 def _fetch_json(
     url: str,
@@ -50,13 +62,15 @@ def _fetch_json(
 
 
 def _fetch_nws_json(
-    url: str, timeout_sec: float = DEFAULT_TIMEOUT_SEC
+    url: str,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    accept: str = "application/geo+json",
 ) -> dict[str, Any]:
     return _fetch_json(
         url,
         headers={
             "User-Agent": NWS_USER_AGENT,
-            "Accept": "application/geo+json",
+            "Accept": accept,
         },
         timeout_sec=timeout_sec,
     )
@@ -104,6 +118,16 @@ def _series_slice(hourly: dict[str, Any], key: str, limit: int = 12) -> list[flo
         if num is not None:
             values.append(num)
     return values
+
+
+def _harbor_probe_points(lat: float, lon: float) -> list[tuple[float, float]]:
+    return [
+        (lat, lon),
+        (lat + HARBOR_PROBE_OFFSET_DEG, lon),
+        (lat - HARBOR_PROBE_OFFSET_DEG, lon),
+        (lat, lon + HARBOR_PROBE_OFFSET_DEG),
+        (lat, lon - HARBOR_PROBE_OFFSET_DEG),
+    ]
 
 
 def classify_convective_risk(max_cape_jkg: float | None) -> str:
@@ -342,16 +366,8 @@ def fetch_coastal_forecast(
     lat: float, lon: float, timeout_sec: float = DEFAULT_TIMEOUT_SEC
 ) -> tuple[dict[str, Any] | None, str]:
     """Resolves the nearest NWS marine zone and fetches its text Coastal Waters Forecast."""
-    probe_points = [
-        (lat, lon),
-        (lat + HARBOR_PROBE_OFFSET_DEG, lon),
-        (lat - HARBOR_PROBE_OFFSET_DEG, lon),
-        (lat, lon + HARBOR_PROBE_OFFSET_DEG),
-        (lat, lon - HARBOR_PROBE_OFFSET_DEG),
-    ]
-
     zone: tuple[str, str] | None = None
-    for probe_lat, probe_lon in probe_points:
+    for probe_lat, probe_lon in _harbor_probe_points(lat, lon):
         params = urllib.parse.urlencode({"point": f"{probe_lat:.4f},{probe_lon:.4f}"})
         try:
             zones_payload = _fetch_nws_json(
@@ -379,3 +395,143 @@ def fetch_coastal_forecast(
         raise
 
     return parse_coastal_forecast_payload(forecast_payload, zone_id, zone_name), "ok"
+
+
+def parse_afd_office_name(product_text: str, wfo: str) -> str:
+    """Extracts and normalizes the NWS Weather Forecast Office name from AFD header lines."""
+    wfo_code = str(wfo or "").strip().upper()
+    fallback = f"NWS {wfo_code}" if wfo_code else "NWS"
+    if not product_text:
+        return fallback
+
+    for raw_line in product_text.splitlines()[:_AFD_HEADER_SCAN_LINES]:
+        cleaned = re.sub(r"\s+", " ", raw_line).strip()
+        if not cleaned:
+            continue
+        match = _AFD_OFFICE_LINE_RE.match(cleaned)
+        if match is None:
+            continue
+        location = match.group(1).strip()
+        if not location:
+            continue
+        state_match = _AFD_STATE_SUFFIX_RE.match(location)
+        if state_match is not None:
+            city_part = state_match.group(1).rstrip(" ,")
+            state = state_match.group(2).upper()
+            if city_part:
+                return f"NWS {city_part}, {state}"
+        return f"NWS {location}"
+
+    return fallback
+
+
+def parse_afd_marine_section(product_text: str) -> str | None:
+    """Extracts and reflows the `.MARINE...` section from an NWS Area Forecast Discussion."""
+    if not product_text:
+        return None
+
+    header_match = _AFD_MARINE_HEADER_RE.search(product_text)
+    if header_match is None:
+        return None
+
+    tail = product_text[header_match.end() :]
+    end_match = _AFD_NEXT_SECTION_RE.search(tail)
+    section_raw = tail[: end_match.start()] if end_match is not None else tail
+    stripped = section_raw.strip()
+    if not stripped:
+        return None
+
+    paragraphs: list[str] = []
+    for raw_para in _PARA_BREAK_RE.split(stripped):
+        cleaned = re.sub(r"\s+", " ", raw_para).strip()
+        if cleaned:
+            paragraphs.append(cleaned)
+
+    if not paragraphs:
+        return None
+    return "\n\n".join(paragraphs)
+
+
+def _resolve_wfo(lat: float, lon: float, timeout_sec: float) -> str | None:
+    for probe_lat, probe_lon in _harbor_probe_points(lat, lon):
+        url = f"{NWS_POINTS_URL}/{probe_lat:.4f},{probe_lon:.4f}"
+        try:
+            payload = _fetch_nws_json(url, timeout_sec=timeout_sec)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                continue
+            raise
+        props = payload.get("properties")
+        if not isinstance(props, dict):
+            continue
+        raw_cwa = props.get("cwa")
+        wfo = str(raw_cwa or "").strip().upper()
+        if wfo:
+            return wfo
+    return None
+
+
+def fetch_marine_discussion(
+    lat: float, lon: float, timeout_sec: float = DEFAULT_TIMEOUT_SEC
+) -> tuple[dict[str, Any] | None, str]:
+    """Resolves the issuing NWS WFO and fetches its latest AFD `.MARINE` discussion."""
+    wfo = _resolve_wfo(lat, lon, timeout_sec=timeout_sec)
+    if not wfo:
+        return None, "unavailable"
+
+    locations_url = f"{NWS_AFD_LOCATIONS_URL}/{urllib.parse.quote(wfo)}"
+    try:
+        locations_payload = _fetch_nws_json(
+            locations_url,
+            timeout_sec=timeout_sec,
+            accept="application/ld+json",
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None, "unavailable"
+        raise
+
+    graph = locations_payload.get("@graph")
+    if not isinstance(graph, list) or not graph:
+        return None, "unavailable"
+    first_item = graph[0]
+    if not isinstance(first_item, dict):
+        return None, "unavailable"
+    raw_product_id = str(first_item.get("@id") or "").strip()
+    if not raw_product_id:
+        return None, "unavailable"
+
+    product_url = urllib.parse.urljoin("https://api.weather.gov", raw_product_id)
+    try:
+        product_payload = _fetch_nws_json(
+            product_url,
+            timeout_sec=timeout_sec,
+            accept="application/ld+json",
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None, "unavailable"
+        raise
+
+    product_text = product_payload.get("productText")
+    if not isinstance(product_text, str):
+        return None, "unavailable"
+
+    marine_text = parse_afd_marine_section(product_text)
+    if marine_text is None:
+        return None, "unavailable"
+
+    raw_issued = product_payload.get("issuanceTime")
+    issued_utc = (
+        str(raw_issued).strip()
+        if raw_issued is not None and str(raw_issued).strip()
+        else None
+    )
+    office_name = parse_afd_office_name(product_text, wfo)
+
+    return {
+        "wfo": wfo,
+        "office_name": office_name,
+        "issued_utc": issued_utc,
+        "marine_text": marine_text,
+    }, "ok"

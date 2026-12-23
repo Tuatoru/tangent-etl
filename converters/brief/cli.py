@@ -11,6 +11,7 @@ try:
     from .weather import (
         fetch_coastal_forecast,
         fetch_marine,
+        fetch_marine_discussion,
         fetch_nws_alerts,
         fetch_weather,
     )
@@ -19,6 +20,7 @@ except ImportError:
     from converters.brief.weather import (
         fetch_coastal_forecast,
         fetch_marine,
+        fetch_marine_discussion,
         fetch_nws_alerts,
         fetch_weather,
     )
@@ -88,6 +90,15 @@ def build_morning_brief(
         source_status["coastal_forecast"] = "error"
         source_errors["coastal_forecast"] = str(exc)
 
+    marine_discussion: dict[str, Any] | None = None
+    try:
+        marine_discussion, afd_status = fetch_marine_discussion(lat, lon)
+        source_status["marine_discussion"] = afd_status
+    except Exception as exc:
+        marine_discussion = None
+        source_status["marine_discussion"] = "error"
+        source_errors["marine_discussion"] = str(exc)
+
     currents: dict[str, Any] | None = None
     try:
         currents, currents_status = fetch_currents(lat, lon)
@@ -128,6 +139,7 @@ def build_morning_brief(
         "marine": marine,
         "alerts": alerts,
         "coastal_forecast": coastal_forecast,
+        "marine_discussion": marine_discussion,
         "currents": currents,
         "tides": tides,
         "lnm_sync": lnm_sync,
