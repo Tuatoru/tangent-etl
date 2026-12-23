@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 import math
 import urllib.parse
@@ -70,6 +71,22 @@ def _normalize_coops_time_utc(raw_time: Any) -> str | None:
             time_part = f"{time_part}:00"
         return f"{date_part}T{time_part}Z"
     return s
+
+
+def _coops_date_params(
+    start_utc: datetime | None, range_hours: int | None
+) -> dict[str, str]:
+    if start_utc is not None and range_hours is not None:
+        utc_dt = (
+            start_utc.replace(tzinfo=timezone.utc)
+            if start_utc.tzinfo is None
+            else start_utc.astimezone(timezone.utc)
+        )
+        return {
+            "begin_date": utc_dt.strftime("%Y%m%d"),
+            "range": str(range_hours),
+        }
+    return {"date": "today"}
 
 
 def find_nearest_station(
@@ -175,8 +192,10 @@ def fetch_currents(
     lon: float,
     max_distance_nm: float = DEFAULT_MAX_DISTANCE_NM,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    start_utc: datetime | None = None,
+    range_hours: int | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Fetches today's NOAA CO-OPS MAX_SLACK current predictions within max_distance_nm."""
+    """Fetches NOAA CO-OPS MAX_SLACK current predictions within max_distance_nm."""
     stations_payload = _fetch_json(COOPS_STATIONS_URL, timeout_sec=timeout_sec)
     station = find_nearest_station(
         stations_payload, lat, lon, max_distance_nm=max_distance_nm
@@ -184,17 +203,16 @@ def fetch_currents(
     if station is None:
         return None, "unavailable"
 
-    params = urllib.parse.urlencode(
-        {
-            "product": "currents_predictions",
-            "station": station["station_id"],
-            "date": "today",
-            "time_zone": "gmt",
-            "units": "english",
-            "interval": "MAX_SLACK",
-            "format": "json",
-        }
-    )
+    query = {
+        "product": "currents_predictions",
+        "station": station["station_id"],
+        **_coops_date_params(start_utc, range_hours),
+        "time_zone": "gmt",
+        "units": "english",
+        "interval": "MAX_SLACK",
+        "format": "json",
+    }
+    params = urllib.parse.urlencode(query)
     predictions_payload = _fetch_json(
         f"{COOPS_DATAGETTER_URL}?{params}", timeout_sec=timeout_sec
     )
@@ -254,8 +272,10 @@ def fetch_tides(
     lon: float,
     max_distance_nm: float = DEFAULT_MAX_DISTANCE_NM,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    start_utc: datetime | None = None,
+    range_hours: int | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Fetches today's NOAA CO-OPS High/Low tide predictions (MLLW) within max_distance_nm."""
+    """Fetches NOAA CO-OPS High/Low tide predictions (MLLW) within max_distance_nm."""
     stations_payload = _fetch_json(COOPS_TIDE_STATIONS_URL, timeout_sec=timeout_sec)
     station = find_nearest_station(
         stations_payload, lat, lon, max_distance_nm=max_distance_nm
@@ -263,18 +283,17 @@ def fetch_tides(
     if station is None:
         return None, "unavailable"
 
-    params = urllib.parse.urlencode(
-        {
-            "product": "predictions",
-            "station": station["station_id"],
-            "date": "today",
-            "datum": "MLLW",
-            "time_zone": "gmt",
-            "units": "english",
-            "interval": "hilo",
-            "format": "json",
-        }
-    )
+    query = {
+        "product": "predictions",
+        "station": station["station_id"],
+        **_coops_date_params(start_utc, range_hours),
+        "datum": "MLLW",
+        "time_zone": "gmt",
+        "units": "english",
+        "interval": "hilo",
+        "format": "json",
+    }
+    params = urllib.parse.urlencode(query)
     predictions_payload = _fetch_json(
         f"{COOPS_DATAGETTER_URL}?{params}", timeout_sec=timeout_sec
     )
