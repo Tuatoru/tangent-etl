@@ -101,7 +101,7 @@ def build_morning_brief(
 
     currents: dict[str, Any] | None = None
     try:
-        currents, currents_status = fetch_currents(lat, lon)
+        currents, currents_status = fetch_currents(lat, lon, output_root=output_root)
         source_status["currents"] = currents_status
     except Exception as exc:
         currents = None
@@ -110,7 +110,7 @@ def build_morning_brief(
 
     tides: dict[str, Any] | None = None
     try:
-        tides, tides_status = fetch_tides(lat, lon)
+        tides, tides_status = fetch_tides(lat, lon, output_root=output_root)
         source_status["tides"] = tides_status
     except Exception as exc:
         tides = None

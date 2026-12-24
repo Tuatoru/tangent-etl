@@ -1,15 +1,11 @@
+import json
 import math
 import re
 from typing import Any
-import xml.etree.ElementTree as ET
 
 from shapely.geometry import Point
 
-
-def _local_tag(tag: str) -> str:
-    if "}" in tag:
-        return tag.rsplit("}", 1)[-1]
-    return tag
+VALID_STATION_KINDS = ("tide", "current")
 
 
 def _clean_str(val: Any) -> str | None:
@@ -32,57 +28,53 @@ def _opt_coord(val: Any, min_val: float, max_val: float) -> float | None:
     return num
 
 
-def _opt_float(val: Any) -> float | None:
-    cleaned = _clean_str(val)
-    if cleaned is None:
-        return None
-    try:
-        num = float(cleaned)
-    except ValueError:
-        return None
-    return num if math.isfinite(num) else None
+def parse_coops_stations_payload(
+    payload: dict[str, Any], station_kind: str
+) -> list[dict[str, Any]]:
+    """Parses a NOAA CO-OPS MDAPI stations.json payload into normalized records."""
+    kind = station_kind.strip().lower()
+    if kind not in VALID_STATION_KINDS:
+        raise ValueError(f"Invalid CO-OPS station_kind: {station_kind!r}")
 
+    stations = payload.get("stations")
+    if not isinstance(stations, list):
+        return []
 
-def _parse_yn_flag(val: Any) -> bool:
-    cleaned = _clean_str(val)
-    return bool(cleaned and cleaned.lower() == "y")
-
-
-def parse_ndbc_stations_root(root: ET.Element) -> list[dict[str, Any]]:
-    """Parses an NDBC activestations.xml root into station metadata records."""
     records: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
 
-    for elem in root.iter():
-        if _local_tag(elem.tag) != "station":
+    for stn in stations:
+        if not isinstance(stn, dict):
             continue
 
-        raw_id = _clean_str(elem.attrib.get("id"))
+        raw_id = _clean_str(stn.get("id"))
         if not raw_id:
             continue
         station_id = raw_id.upper()
+        if station_id in seen_ids:
+            continue
 
-        lat = _opt_coord(elem.attrib.get("lat"), -90.0, 90.0)
-        lon = _opt_coord(elem.attrib.get("lon"), -180.0, 180.0)
+        lat = _opt_coord(stn.get("lat"), -90.0, 90.0)
+        raw_lon = stn.get("lng") if stn.get("lng") is not None else stn.get("lon")
+        lon = _opt_coord(raw_lon, -180.0, 180.0)
         if lat is None or lon is None:
             continue
 
-        raw_type = _clean_str(elem.attrib.get("type"))
-        station_type = raw_type.lower() if raw_type else None
+        seen_ids.add(station_id)
+        name = _clean_str(stn.get("name")) or station_id
+        state = _clean_str(stn.get("state"))
+        raw_type = _clean_str(stn.get("type"))
+        station_type = raw_type.upper() if raw_type else None
 
         records.append(
             {
                 "station_id": station_id,
-                "name": _clean_str(elem.attrib.get("name")),
-                "owner": _clean_str(elem.attrib.get("owner")),
-                "pgm": _clean_str(elem.attrib.get("pgm")),
+                "name": name,
+                "state": state.upper() if state else None,
+                "station_kind": kind,
                 "station_type": station_type,
                 "lat": lat,
                 "lon": lon,
-                "elev_m": _opt_float(elem.attrib.get("elev")),
-                "has_met": _parse_yn_flag(elem.attrib.get("met")),
-                "has_currents": _parse_yn_flag(elem.attrib.get("currents")),
-                "has_waterquality": _parse_yn_flag(elem.attrib.get("waterquality")),
-                "is_dart": _parse_yn_flag(elem.attrib.get("dart")),
                 "geometry": Point(lon, lat),
             }
         )
@@ -90,11 +82,40 @@ def parse_ndbc_stations_root(root: ET.Element) -> list[dict[str, Any]]:
     return records
 
 
-def parse_ndbc_stations_bytes(payload: bytes) -> list[dict[str, Any]]:
-    root = ET.fromstring(payload)
-    return parse_ndbc_stations_root(root)
+def parse_coops_stations_bytes(
+    payload: bytes, station_kind: str
+) -> list[dict[str, Any]]:
+    data = json.loads(payload.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Expected CO-OPS stations JSON object")
+    return parse_coops_stations_payload(data, station_kind)
 
 
-def parse_ndbc_stations_xml(xml_path: str) -> list[dict[str, Any]]:
-    tree = ET.parse(xml_path)
-    return parse_ndbc_stations_root(tree.getroot())
+def parse_coops_stations_json(
+    json_path: str, station_kind: str
+) -> list[dict[str, Any]]:
+    with open(json_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected CO-OPS stations JSON object in {json_path}")
+    return parse_coops_stations_payload(data, station_kind)
+
+
+def deduplicate_station_records(
+    records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Deduplicates combined CO-OPS records by (station_kind, station_id)."""
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for rec in records:
+        key = (str(rec.get("station_kind") or ""), str(rec.get("station_id") or ""))
+        if not key[0] or not key[1] or key in seen:
+            continue
+        seen.add(key)
+        deduped.append(rec)
+    return deduped
+
+
+# Legacy aliases so unedited package __init__.py re-exports do not fail on import.
+parse_ndbc_stations_bytes = parse_coops_stations_bytes
+parse_ndbc_stations_xml = parse_coops_stations_json

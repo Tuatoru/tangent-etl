@@ -239,10 +239,7 @@ def _fetch_route_marine_discussions(
     else:
         source_status["marine_discussions"] = "unavailable"
 
-    return {
-        "departure": departure_afd,
-        "arrival": arrival_afd,
-    }
+    return {"departure": departure_afd, "arrival": arrival_afd}
 
 
 def build_route_wx(
@@ -251,6 +248,9 @@ def build_route_wx(
     origin_lat: float | None = None,
     origin_lon: float | None = None,
     depart_utc: str | None = None,
+    output_root: str | None = None,
+    tide_station: str | None = None,
+    current_station: str | None = None,
 ) -> dict[str, Any]:
     depart_dt = (
         _parse_iso_utc(depart_utc)
@@ -300,12 +300,12 @@ def build_route_wx(
 
     currents: dict[str, Any] | None = None
     try:
-        currents, currents_status = fetch_currents(
-            dest_lat,
-            dest_lon,
-            start_utc=depart_dt,
-            range_hours=72,
-        )
+        currents_kwargs: dict[str, Any] = {"start_utc": depart_dt, "range_hours": 72}
+        if output_root is not None:
+            currents_kwargs["output_root"] = output_root
+        if current_station:
+            currents_kwargs["station_id"] = current_station
+        currents, currents_status = fetch_currents(dest_lat, dest_lon, **currents_kwargs)
         source_status["currents"] = currents_status
     except Exception as exc:
         source_status["currents"] = "error"
@@ -313,12 +313,12 @@ def build_route_wx(
 
     tides: dict[str, Any] | None = None
     try:
-        tides, tides_status = fetch_tides(
-            dest_lat,
-            dest_lon,
-            start_utc=depart_dt,
-            range_hours=72,
-        )
+        tides_kwargs: dict[str, Any] = {"start_utc": depart_dt, "range_hours": 72}
+        if output_root is not None:
+            tides_kwargs["output_root"] = output_root
+        if tide_station:
+            tides_kwargs["station_id"] = tide_station
+        tides, tides_status = fetch_tides(dest_lat, dest_lon, **tides_kwargs)
         source_status["tides"] = tides_status
     except Exception as exc:
         source_status["tides"] = "error"
@@ -367,6 +367,8 @@ def main() -> None:
     parser.add_argument("--dest-lat", type=float, required=True)
     parser.add_argument("--dest-lon", type=float, required=True)
     parser.add_argument("--depart-utc", default=None)
+    parser.add_argument("--tide-station", default=None)
+    parser.add_argument("--current-station", default=None)
     # Retained as optional no-op flags for compatibility with existing Rust callers.
     parser.add_argument("--speed-kt", type=float, default=None)
     parser.add_argument("--stations", nargs="*", default=[])
@@ -382,6 +384,9 @@ def main() -> None:
         origin_lat=args.origin_lat,
         origin_lon=args.origin_lon,
         depart_utc=args.depart_utc,
+        output_root=args.output_root,
+        tide_station=args.tide_station,
+        current_station=args.current_station,
     )
     out_path = write_route_wx_atomic(payload, args.output_root)
     print(f"Route weather written: {out_path}")
