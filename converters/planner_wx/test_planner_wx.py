@@ -185,10 +185,118 @@ class PlannerWxTests(unittest.TestCase):
         self.assertEqual(report["hazards"], [])
         self.assertEqual(report["currents"], currents_sample)
         self.assertEqual(report["tides"], tides_sample)
+        self.assertEqual(report["currents_by_station"], {"ACT101": currents_sample})
+        self.assertEqual(report["tides_by_station"], {"8461490": tides_sample})
         self.assertEqual(report["source_status"]["forecasts"], "ok")
         self.assertEqual(report["source_status"]["currents"], "ok")
         self.assertEqual(report["source_status"]["tides"], "ok")
         self.assertEqual(report["source_status"]["marine_discussions"], "ok")
+
+    def test_build_route_wx_batch_caches_up_to_5_stations_and_isolates_failures(self):
+        wx_payload, marine_payload = _hourly_series()
+        depart_dt = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+
+        seen_current_ids: list[str] = []
+        seen_tide_ids: list[str] = []
+
+        def fake_fetch_json(url, headers=None, timeout_sec=15.0):
+            return marine_payload if "marine-api.open-meteo.com" in url else wx_payload
+
+        def fake_fetch_currents(
+            lat, lon, start_utc=None, range_hours=None, output_root=None, station_id=None
+        ):
+            seen_current_ids.append(station_id)
+            if station_id == "ACT_ERR":
+                raise urllib.error.URLError("co-ops current timeout")
+            if station_id == "ACT_UNAVAIL":
+                return None, "unavailable"
+            return (
+                {
+                    "station_id": station_id,
+                    "station_name": f"Current {station_id}",
+                    "distance_nm": 2.5,
+                    "units": "kn",
+                    "events": [
+                        {
+                            "time_utc": "2026-12-21T15:00:00Z",
+                            "event_type": "FLOOD",
+                            "speed_kt": 1.8,
+                        }
+                    ],
+                },
+                "ok",
+            )
+
+        def fake_fetch_tides(
+            lat, lon, start_utc=None, range_hours=None, output_root=None, station_id=None
+        ):
+            seen_tide_ids.append(station_id)
+            return (
+                {
+                    "station_id": station_id,
+                    "station_name": f"Tide {station_id}",
+                    "distance_nm": 1.2,
+                    "datum": "MLLW",
+                    "units": "ft",
+                    "events": [
+                        {
+                            "time_utc": "2026-12-21T14:00:00Z",
+                            "event_type": "HIGH",
+                            "height_ft": 3.1,
+                        }
+                    ],
+                },
+                "ok",
+            )
+
+        with (
+            patch("converters.planner_wx.cli._fetch_json", side_effect=fake_fetch_json),
+            patch("converters.planner_wx.cli.fetch_currents", side_effect=fake_fetch_currents),
+            patch("converters.planner_wx.cli.fetch_tides", side_effect=fake_fetch_tides),
+            patch(
+                "converters.planner_wx.cli.fetch_marine_discussion",
+                return_value=(None, "unavailable"),
+            ),
+        ):
+            report = build_route_wx(
+                dest_lat=41.18,
+                dest_lon=-71.56,
+                depart_utc="2026-12-21T12:00:00Z",
+                output_root="data/output",
+                # 6 provided (with duplicate), capped at 5 after deduplication
+                current_stations=[
+                    "act101",
+                    "ACT_ERR",
+                    "ACT101",
+                    "ACT2561",
+                    "ACT_UNAVAIL",
+                    "ACT300",
+                    "ACT999",
+                ],
+                tide_stations=["8461490", "8452660", "8461490", "8443970"],
+            )
+
+        self.assertEqual(
+            seen_current_ids,
+            ["ACT101", "ACT_ERR", "ACT2561", "ACT_UNAVAIL", "ACT300"],
+        )
+        self.assertEqual(seen_tide_ids, ["8461490", "8452660", "8443970"])
+
+        self.assertEqual(
+            list(report["currents_by_station"].keys()),
+            ["ACT101", "ACT2561", "ACT300"],
+        )
+        self.assertEqual(report["currents"]["station_id"], "ACT101")
+        self.assertEqual(report["source_status"]["currents"], "partial")
+        self.assertIn("currents:ACT_ERR", report["source_errors"])
+
+        self.assertEqual(
+            list(report["tides_by_station"].keys()),
+            ["8461490", "8452660", "8443970"],
+        )
+        self.assertEqual(report["tides"]["station_id"], "8461490")
+        self.assertEqual(report["source_status"]["tides"], "ok")
+        self.assertEqual(depart_dt, datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc))
 
     def test_build_route_wx_queries_coops_with_72h_begin_date_and_range(self):
         wx_payload, marine_payload = _hourly_series()
@@ -254,6 +362,8 @@ class PlannerWxTests(unittest.TestCase):
         self.assertEqual(
             report["tides"]["events"][0]["time_utc"], "2026-12-23T18:15:00Z"
         )
+        self.assertIn("ACT101", report["currents_by_station"])
+        self.assertIn("8461490", report["tides_by_station"])
 
     def test_fault_isolation_for_tides_currents_forecasts_and_discussions(self):
         wx_payload, marine_payload = _hourly_series()
@@ -271,7 +381,6 @@ class PlannerWxTests(unittest.TestCase):
         }
 
         def fake_fetch_json(url, headers=None, timeout_sec=15.0):
-            # Fail departure forecast (lat ~ 41.35) while allowing arrival (lat ~ 41.18)
             if "latitude=41.35" in url:
                 raise urllib.error.URLError("open-meteo departure timeout")
             return marine_payload if "marine-api.open-meteo.com" in url else wx_payload
@@ -308,17 +417,19 @@ class PlannerWxTests(unittest.TestCase):
         self.assertIn("forecast:departure", report["source_errors"])
 
         self.assertIsNone(report["currents"])
+        self.assertEqual(report["currents_by_station"], {})
         self.assertEqual(report["source_status"]["currents"], "error")
         self.assertIn("currents", report["source_errors"])
 
         self.assertIsNone(report["tides"])
+        self.assertEqual(report["tides_by_station"], {})
         self.assertEqual(report["source_status"]["tides"], "unavailable")
 
         self.assertEqual(report["marine_discussions"]["departure"], okx_afd)
         self.assertEqual(report["marine_discussions"]["arrival"], box_afd)
         self.assertEqual(report["source_status"]["marine_discussions"], "ok")
 
-    def test_cli_main_atomic_write_and_legacy_flags_compat(self):
+    def test_cli_main_atomic_write_multi_station_flags_and_legacy_compat(self):
         wx_dep, mar_dep = _hourly_series(base_wind=10.0, base_wave_m=0.4)
         wx_arr, mar_arr = _hourly_series(base_wind=16.0, base_wave_m=1.2)
 
@@ -329,16 +440,47 @@ class PlannerWxTests(unittest.TestCase):
                 return mar_dep if is_mar else wx_dep
             return mar_arr if is_mar else wx_arr
 
-        tides_sample = {
-            "station_id": "8461490",
-            "station_name": "New London",
-            "distance_nm": 3.8,
-            "datum": "MLLW",
-            "units": "ft",
-            "events": [
-                {"time_utc": "2026-12-21T14:15:00Z", "event_type": "HIGH", "height_ft": 2.7},
-            ],
-        }
+        def fake_tides(
+            lat, lon, start_utc=None, range_hours=None, output_root=None, station_id=None
+        ):
+            return (
+                {
+                    "station_id": station_id,
+                    "station_name": f"Station {station_id}",
+                    "distance_nm": 3.8,
+                    "datum": "MLLW",
+                    "units": "ft",
+                    "events": [
+                        {
+                            "time_utc": "2026-12-21T14:15:00Z",
+                            "event_type": "HIGH",
+                            "height_ft": 2.7,
+                        },
+                    ],
+                },
+                "ok",
+            )
+
+        def fake_currents(
+            lat, lon, start_utc=None, range_hours=None, output_root=None, station_id=None
+        ):
+            return (
+                {
+                    "station_id": station_id,
+                    "station_name": f"Current {station_id}",
+                    "distance_nm": 4.2,
+                    "units": "kn",
+                    "events": [
+                        {
+                            "time_utc": "2026-12-21T16:00:00Z",
+                            "event_type": "EBB",
+                            "speed_kt": 2.0,
+                        }
+                    ],
+                },
+                "ok",
+            )
+
         afd_sample = {
             "wfo": "OKX",
             "office_name": "NWS New York, NY",
@@ -361,6 +503,12 @@ class PlannerWxTests(unittest.TestCase):
                 "5.5",
                 "--stations",
                 "44097",
+                "--current-stations",
+                "ACT101",
+                "ACT2561",
+                "--tide-stations",
+                "8461490",
+                "8452660",
                 "--depart-utc",
                 "2026-12-21T12:00:00Z",
                 "--output-root",
@@ -369,14 +517,8 @@ class PlannerWxTests(unittest.TestCase):
             with (
                 patch.object(sys, "argv", argv),
                 patch("converters.planner_wx.cli._fetch_json", side_effect=fake_fetch_json),
-                patch(
-                    "converters.planner_wx.cli.fetch_currents",
-                    return_value=(None, "unavailable"),
-                ),
-                patch(
-                    "converters.planner_wx.cli.fetch_tides",
-                    return_value=(tides_sample, "ok"),
-                ),
+                patch("converters.planner_wx.cli.fetch_currents", side_effect=fake_currents),
+                patch("converters.planner_wx.cli.fetch_tides", side_effect=fake_tides),
                 patch(
                     "converters.planner_wx.cli.fetch_marine_discussion",
                     return_value=(afd_sample, "ok"),
@@ -395,6 +537,13 @@ class PlannerWxTests(unittest.TestCase):
             self.assertEqual(saved["forecasts"]["departure"][0]["wind_kt"], 10.0)
             self.assertEqual(saved["forecasts"]["arrival"][0]["wind_kt"], 16.0)
             self.assertEqual(saved["tides"]["station_id"], "8461490")
+            self.assertEqual(saved["currents"]["station_id"], "ACT101")
+            self.assertEqual(
+                list(saved["currents_by_station"].keys()), ["ACT101", "ACT2561"]
+            )
+            self.assertEqual(
+                list(saved["tides_by_station"].keys()), ["8461490", "8452660"]
+            )
             self.assertEqual(saved["waypoints"], [])
             self.assertEqual(saved["observations"], [])
 

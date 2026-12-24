@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import tempfile
-from typing import Any
+from typing import Any, Callable
 import urllib.parse
 
 try:
@@ -29,6 +29,7 @@ except ImportError:
 
 FORECAST_OFFSETS = (0, 6, 12, 24, 48)
 FORECAST_HOURS = 72
+MAX_COOPS_STATIONS = 5
 
 
 def _round_nearest_hour(dt: datetime) -> datetime:
@@ -79,6 +80,30 @@ def _series_val(hourly: dict[str, Any], key: str, idx: int | None) -> float | No
         return float(arr[idx])
     except (TypeError, ValueError):
         return None
+
+
+def _normalize_station_list(
+    single_station: str | None,
+    station_list: list[str] | tuple[str, ...] | None,
+    max_stations: int = MAX_COOPS_STATIONS,
+) -> list[str]:
+    candidates: list[str] = []
+    if single_station:
+        candidates.append(single_station)
+    if station_list:
+        candidates.extend(station_list)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        clean = str(raw).strip().upper()
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        deduped.append(clean)
+        if len(deduped) >= max_stations:
+            break
+    return deduped
 
 
 def fetch_endpoint_forecasts(
@@ -194,6 +219,67 @@ def write_route_wx_atomic(payload: dict[str, Any], output_root: str) -> str:
     return target_path
 
 
+def _fetch_coops_batch(
+    kind_key: str,
+    fetcher: Callable[..., tuple[dict[str, Any] | None, str]],
+    dest_lat: float,
+    dest_lon: float,
+    depart_dt: datetime,
+    output_root: str | None,
+    station_ids: list[str],
+    source_status: dict[str, str],
+    source_errors: dict[str, str],
+) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]]]:
+    base_kwargs: dict[str, Any] = {"start_utc": depart_dt, "range_hours": 72}
+    if output_root is not None:
+        base_kwargs["output_root"] = output_root
+
+    by_station: dict[str, dict[str, Any]] = {}
+    if not station_ids:
+        try:
+            brief, status = fetcher(dest_lat, dest_lon, **base_kwargs)
+            source_status[kind_key] = status
+            if brief is not None:
+                sid = str(brief.get("station_id") or "").strip().upper()
+                if sid:
+                    by_station[sid] = brief
+            return brief, by_station
+        except Exception as exc:
+            source_status[kind_key] = "error"
+            source_errors[kind_key] = str(exc)
+            return None, {}
+
+    any_error = False
+    any_missing = False
+    for sid in station_ids:
+        try:
+            brief, status = fetcher(dest_lat, dest_lon, station_id=sid, **base_kwargs)
+            if brief is not None:
+                key = str(brief.get("station_id") or sid).strip().upper() or sid
+                by_station[key] = brief
+            else:
+                any_missing = True
+                if status == "error":
+                    any_error = True
+        except Exception as exc:
+            any_error = True
+            source_errors[f"{kind_key}:{sid}"] = str(exc)
+
+    if len(by_station) == len(station_ids):
+        source_status[kind_key] = "ok"
+    elif by_station:
+        source_status[kind_key] = "partial"
+    elif any_error:
+        source_status[kind_key] = "error"
+    elif any_missing:
+        source_status[kind_key] = "unavailable"
+    else:
+        source_status[kind_key] = "unavailable"
+
+    primary = next(iter(by_station.values()), None)
+    return primary, by_station
+
+
 def _fetch_route_marine_discussions(
     dest_lat: float,
     dest_lon: float,
@@ -251,6 +337,8 @@ def build_route_wx(
     output_root: str | None = None,
     tide_station: str | None = None,
     current_station: str | None = None,
+    tide_stations: list[str] | tuple[str, ...] | None = None,
+    current_stations: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     depart_dt = (
         _parse_iso_utc(depart_utc)
@@ -298,31 +386,32 @@ def build_route_wx(
     else:
         source_status["forecasts"] = "ok" if arr_ok else "error"
 
-    currents: dict[str, Any] | None = None
-    try:
-        currents_kwargs: dict[str, Any] = {"start_utc": depart_dt, "range_hours": 72}
-        if output_root is not None:
-            currents_kwargs["output_root"] = output_root
-        if current_station:
-            currents_kwargs["station_id"] = current_station
-        currents, currents_status = fetch_currents(dest_lat, dest_lon, **currents_kwargs)
-        source_status["currents"] = currents_status
-    except Exception as exc:
-        source_status["currents"] = "error"
-        source_errors["currents"] = str(exc)
+    req_current_ids = _normalize_station_list(current_station, current_stations)
+    req_tide_ids = _normalize_station_list(tide_station, tide_stations)
 
-    tides: dict[str, Any] | None = None
-    try:
-        tides_kwargs: dict[str, Any] = {"start_utc": depart_dt, "range_hours": 72}
-        if output_root is not None:
-            tides_kwargs["output_root"] = output_root
-        if tide_station:
-            tides_kwargs["station_id"] = tide_station
-        tides, tides_status = fetch_tides(dest_lat, dest_lon, **tides_kwargs)
-        source_status["tides"] = tides_status
-    except Exception as exc:
-        source_status["tides"] = "error"
-        source_errors["tides"] = str(exc)
+    currents, currents_by_station = _fetch_coops_batch(
+        kind_key="currents",
+        fetcher=fetch_currents,
+        dest_lat=dest_lat,
+        dest_lon=dest_lon,
+        depart_dt=depart_dt,
+        output_root=output_root,
+        station_ids=req_current_ids,
+        source_status=source_status,
+        source_errors=source_errors,
+    )
+
+    tides, tides_by_station = _fetch_coops_batch(
+        kind_key="tides",
+        fetcher=fetch_tides,
+        dest_lat=dest_lat,
+        dest_lon=dest_lon,
+        depart_dt=depart_dt,
+        output_root=output_root,
+        station_ids=req_tide_ids,
+        source_status=source_status,
+        source_errors=source_errors,
+    )
 
     marine_discussions = _fetch_route_marine_discussions(
         dest_lat=dest_lat,
@@ -350,6 +439,8 @@ def build_route_wx(
         "waypoints": [],
         "currents": currents,
         "tides": tides,
+        "currents_by_station": currents_by_station,
+        "tides_by_station": tides_by_station,
         "marine_discussions": marine_discussions,
         "hazards": [],
         "observations": [],
@@ -369,6 +460,8 @@ def main() -> None:
     parser.add_argument("--depart-utc", default=None)
     parser.add_argument("--tide-station", default=None)
     parser.add_argument("--current-station", default=None)
+    parser.add_argument("--tide-stations", nargs="*", default=[])
+    parser.add_argument("--current-stations", nargs="*", default=[])
     # Retained as optional no-op flags for compatibility with existing Rust callers.
     parser.add_argument("--speed-kt", type=float, default=None)
     parser.add_argument("--stations", nargs="*", default=[])
@@ -387,6 +480,8 @@ def main() -> None:
         output_root=args.output_root,
         tide_station=args.tide_station,
         current_station=args.current_station,
+        tide_stations=args.tide_stations,
+        current_stations=args.current_stations,
     )
     out_path = write_route_wx_atomic(payload, args.output_root)
     print(f"Route weather written: {out_path}")
